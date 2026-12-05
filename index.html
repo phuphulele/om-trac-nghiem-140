@@ -291,7 +291,7 @@
     .exam-lobby > p { margin: 0 0 14px; color: var(--muted); font-size: 13.8px; }
     .pool-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(255px, 1fr));
       gap: 12px;
     }
     .pool-card {
@@ -326,6 +326,13 @@
       border-radius: 9px; background: var(--gold); color: #1f382e;
       padding: 9px 16px; cursor: pointer;
     }
+    .blue-btn {
+      font: inherit; font-size: 13px; font-weight: 800; border: 0;
+      border-radius: 9px; background: var(--blue); color: #ffffff;
+      padding: 8px 12px; cursor: pointer;
+    }
+    .full-btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+    .full-btn-row button { flex: 1; min-width: 118px; padding: 8px 10px; font-size: 12.5px; }
 
     .exam-hud {
       position: sticky;
@@ -367,6 +374,34 @@
       margin-top: 9px;
       padding-top: 9px;
       border-top: 1px dashed var(--line);
+    }
+    .nav-grid.scrollable {
+      max-height: 76px;
+      overflow-y: auto;
+    }
+    .hud-ch-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--line);
+    }
+    .hud-ch-btn {
+      font: inherit;
+      font-size: 11.8px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--line);
+      background: var(--card-soft);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .hud-ch-btn.on {
+      background: var(--forest-mid);
+      border-color: var(--forest-mid);
+      color: #ffffff;
     }
     .qnav-btn {
       font: inherit;
@@ -702,7 +737,7 @@
 
       <div class="seg" role="group" aria-label="Chế độ chính">
         <button id="top-tab-practice" class="on">📚 Ôn theo Chương</button>
-        <button id="top-tab-exam">📝 Thi thử 20 Câu</button>
+        <button id="top-tab-exam">📝 Thi thử &amp; Full Gốc</button>
       </div>
 
       <div class="spacer"></div>
@@ -782,11 +817,17 @@
       // Apply URL overrides if supplied (helpful for deep links or screenshots)
       try {
         const sp = new URLSearchParams(window.location.search);
-        if (sp.get("tab") === "exam") {
+        if (sp.get("tab") === "practice") {
+          state.tab = "practice";
+          const src = sp.get("source");
+          if (src === "orig" || src === "new" || src === "all") state.practice.source = src;
+        } else if (sp.get("tab") === "exam") {
           state.tab = "exam";
-          const pool = sp.get("pool") === "orig" ? "orig" : "all";
+          const rawPool = sp.get("pool");
+          const pool = (rawPool === "orig" || rawPool === "orig_full" || rawPool === "all") ? rawPool : "all";
+          const shuf = sp.get("shuffled") === "1";
           if (!state.exam || sp.get("fresh") === "1") {
-            state.exam = createExamSession(pool);
+            state.exam = createExamSession(pool, shuf);
           }
         }
       } catch (e) {}
@@ -935,22 +976,33 @@
         return shuffleCopy(chosen, rand).map((q) => q.id);
       }
 
-      function createExamSession(pool) {
+      function createExamSession(pool, shuffled) {
+        let questionIds;
+        let durationSec = 45 * 60;
+        if (pool === "orig_full") {
+          const origIds = ALL_QUESTIONS.filter((q) => q.source === "orig").map((q) => q.id);
+          questionIds = shuffled ? shuffleCopy(origIds) : origIds;
+          durationSec = 180 * 60;
+        } else {
+          questionIds = generateMockExam(pool);
+        }
         return {
           id: "ex_" + Date.now(),
           pool: pool,
-          durationSec: 45 * 60,
-          remainingSec: 45 * 60,
+          shuffled: Boolean(shuffled),
+          hudChapter: "ALL",
+          durationSec: durationSec,
+          remainingSec: durationSec,
           submitted: false,
           filterWrong: false,
-          questionIds: generateMockExam(pool),
+          questionIds: questionIds,
           answers: {},
         };
       }
 
       // Expose testable helper cleanly without leaking globals if running in Node
       if (typeof window !== "undefined") {
-        window.__OM_API__ = { generateMockExam, parseNum, checkBlank, CHAPTERS, ALL_QUESTIONS };
+        window.__OM_API__ = { generateMockExam, createExamSession, computePracticeStats, parseNum, checkBlank, CHAPTERS, ALL_QUESTIONS };
       }
 
       /* ================= TIMER MANAGEMENT ================= */
@@ -982,6 +1034,12 @@
 
       function fmtClock(sec) {
         const s = Math.max(0, sec | 0);
+        if (s >= 3600) {
+          const h = Math.floor(s / 3600);
+          const m = Math.floor((s % 3600) / 60);
+          const r = s % 60;
+          return h + ":" + String(m).padStart(2, "0") + ":" + String(r).padStart(2, "0");
+        }
         const m = Math.floor(s / 60);
         const r = s % 60;
         return String(m).padStart(2, "0") + ":" + String(r).padStart(2, "0");
@@ -1192,25 +1250,31 @@
       }
 
       /* ================= PRACTICE VIEW ================= */
-      function computePracticeStats(chCode) {
-        const subset = chCode === "ALL" ? ALL_QUESTIONS : ALL_QUESTIONS.filter((q) => q.chapter === chCode);
-        let answered = 0, correct = 0;
+      function computePracticeStats(chCode, sourceOverride) {
+        const src = sourceOverride || state.practice.source;
+        const subset = ALL_QUESTIONS.filter((q) => {
+          if (src !== "all" && q.source !== src) return false;
+          if (chCode !== "ALL" && q.chapter !== chCode) return false;
+          return true;
+        });
+        let answered = 0, correct = 0, ltTotal = 0, ttTotal = 0;
         for (let i = 0; i < subset.length; i++) {
           const q = subset[i];
+          if (q.category === "theory") ltTotal++; else ttTotal++;
           const val = state.practice.answers[q.id];
           const ev = evaluateQuestion(q, val);
           const graded = q.kind === "mcq" ? ev.answered : Boolean(state.practice.checked[q.id]);
           if (ev.answered) answered++;
           if (graded && ev.correct) correct++;
         }
-        return { total: subset.length, answered, correct };
+        return { total: subset.length, answered, correct, ltTotal, ttTotal };
       }
 
       function renderPracticeView(root) {
         const p = state.practice;
         const allStat = computePracticeStats("ALL");
 
-        // Chapter Chips
+        // Chapter Chips (strictly scoped to active source: all / orig / new)
         let chipsHtml = '<button class="chip ' + (p.chapter === "ALL" ? "on" : "") + '" data-pch="ALL">Tất cả <small>' + allStat.correct + '/' + allStat.total + '</small></button>';
         CHAPTERS.forEach((ch) => {
           const st = computePracticeStats(ch.code);
@@ -1220,9 +1284,20 @@
 
         const curStat = computePracticeStats(p.chapter);
         const chObj = CH_BY_CODE[p.chapter];
-        const chTitle = p.chapter === "ALL"
-          ? "Tổng hợp 7 Chương (352 Câu: 176 Gốc + 176 Mới)"
-          : chObj.short + " · " + chObj.title_en + " (" + chObj.title_vi + ")";
+        let chTitle;
+        if (p.source === "orig") {
+          chTitle = p.chapter === "ALL"
+            ? "Chế độ Bản gốc · 7 Chương (176 Câu Gốc)"
+            : chObj.short + " · " + chObj.title_en + " (" + curStat.total + " câu gốc)";
+        } else if (p.source === "new") {
+          chTitle = p.chapter === "ALL"
+            ? "Chế độ Bổ sung Mới · 7 Chương (176 Câu Mới)"
+            : chObj.short + " · " + chObj.title_en + " (" + curStat.total + " câu mới)";
+        } else {
+          chTitle = p.chapter === "ALL"
+            ? "Tổng hợp 7 Chương (352 Câu: 176 Gốc + 176 Mới)"
+            : chObj.short + " · " + chObj.title_en + " (" + curStat.total + " câu)";
+        }
         const pct = curStat.total ? Math.round((curStat.answered / curStat.total) * 100) : 0;
 
         const stripHtml =
@@ -1231,13 +1306,13 @@
             '<div class="filter-rows">' +
               '<div class="fgroup"><span class="flabel">Nguồn:</span>' +
                 '<button class="fbtn ' + (p.source === "all" ? "on" : "") + '" data-psrc="all">Tất cả</button>' +
-                '<button class="fbtn ' + (p.source === "orig" ? "on" : "") + '" data-psrc="orig">Bản gốc (176)</button>' +
-                '<button class="fbtn ' + (p.source === "new" ? "on" : "") + '" data-psrc="new">Bổ sung mới (176)</button>' +
+                '<button class="fbtn ' + (p.source === "orig" ? "on" : "") + '" data-psrc="orig">📘 Chỉ Bản gốc</button>' +
+                '<button class="fbtn ' + (p.source === "new" ? "on" : "") + '" data-psrc="new">✨ Chỉ Bản mới</button>' +
               '</div>' +
               '<div class="fgroup"><span class="flabel">Dạng:</span>' +
                 '<button class="fbtn ' + (p.category === "all" ? "on" : "") + '" data-pcat="all">Tất cả</button>' +
-                '<button class="fbtn ' + (p.category === "theory" ? "on" : "") + '" data-pcat="theory">Lí thuyết (264)</button>' +
-                '<button class="fbtn ' + (p.category === "calc" ? "on" : "") + '" data-pcat="calc">Tính toán (88)</button>' +
+                '<button class="fbtn ' + (p.category === "theory" ? "on" : "") + '" data-pcat="theory">Lí thuyết (' + curStat.ltTotal + ')</button>' +
+                '<button class="fbtn ' + (p.category === "calc" ? "on" : "") + '" data-pcat="calc">Tính toán (' + curStat.ttTotal + ')</button>' +
               '</div>' +
               '<div class="fgroup"><span class="flabel">Lọc:</span>' +
                 '<button class="fbtn ' + (p.status === "all" ? "on" : "") + '" data-pstat="all">Tất cả</button>' +
@@ -1247,7 +1322,7 @@
               '<div class="spacer"></div>' +
               '<div class="fgroup">' +
                 '<button class="fbtn ' + (p.shuffle ? "on" : "") + '" id="btn-pshuffle">🔀 Trộn</button>' +
-                '<button class="fbtn fbtn-warn" id="btn-preset-ch">↺ Đặt lại chương</button>' +
+                '<button class="fbtn fbtn-warn" id="btn-preset-ch">↺ Đặt lại</button>' +
               '</div>' +
             '</div>' +
           '</section>';
@@ -1304,24 +1379,35 @@
 
         const lobbyHtml =
           '<section class="exam-lobby">' +
-            '<h2>📝 Thi thử Đề 20 Câu Random — Chuẩn cấu trúc OM 7 Chương</h2>' +
-            '<p>Mỗi lần bấm tạo đề, hệ thống sẽ bốc ngẫu nhiên <strong>đúng 20 câu</strong>: bao phủ <strong>tất cả 7/7 chương</strong>, kết hợp <strong>12 Lí thuyết + 8 Tính toán</strong> trong thời gian 45 phút.</p>' +
+            '<h2>📝 Thi thử Đề 20 Câu Random &amp; Làm Full 176 Câu Bản gốc</h2>' +
+            '<p>Chọn <b>Thi thử 20 câu random</b> (7/7 chương, 12 Lí thuyết + 8 Tính toán trong 45 phút) hoặc làm <b>FULL trọn bộ 176 câu Bản gốc</b> (chấm một lượt khi nộp bài).</p>' +
             '<div class="pool-grid">' +
               '<div class="pool-card ' + (activePool === "orig" ? "active" : "") + '">' +
                 '<div>' +
-                  '<h3>Chế độ 1 · Thi thử Bản gốc</h3>' +
-                  '<p>Chỉ chọn ngẫu nhiên từ kho <strong>176 câu đề gốc</strong> của bạn (đủ 7 chương, có cả Lí thuyết &amp; Tính toán).</p>' +
-                  '<div class="pool-meta"><span class="pool-pill">Kho 176 câu gốc</span><span class="pool-pill">20 câu random</span><span class="pool-pill">7/7 chương</span></div>' +
+                  '<h3>Chế độ 1 · Thi thử Bản gốc (20 Câu)</h3>' +
+                  '<p>Rút ngẫu nhiên 20 câu từ kho <strong>176 câu đề gốc</strong> (đủ 7 chương, có cả Lí thuyết &amp; Tính toán).</p>' +
+                  '<div class="pool-meta"><span class="pool-pill">20 câu random</span><span class="pool-pill">7/7 chương</span><span class="pool-pill">45 phút</span></div>' +
                 '</div>' +
-                '<button type="button" class="primary-btn" id="btn-start-orig">' + (activePool === "orig" ? "🔄 Tạo đề Bản gốc khác" : "▶ Bắt đầu Đề Bản gốc (20 câu)") + '</button>' +
+                '<button type="button" class="primary-btn" id="btn-start-orig">' + (activePool === "orig" ? "🔄 Tạo đề 20 câu Gốc khác" : "▶ Đề 20 câu Bản gốc") + '</button>' +
               '</div>' +
               '<div class="pool-card ' + (activePool === "all" ? "active" : "") + '">' +
                 '<div>' +
-                  '<h3>Chế độ 2 · Thi thử Tổng hợp (Gốc + Mới)</h3>' +
-                  '<p>Chọn ngẫu nhiên từ toàn bộ <strong>352 câu</strong> (176 Gốc + 140 Lí thuyết mới + 36 Tính toán mới).</p>' +
-                  '<div class="pool-meta"><span class="pool-pill">Kho 352 câu</span><span class="pool-pill">12 LT + 8 TT</span><span class="pool-pill">7/7 chương</span></div>' +
+                  '<h3>Chế độ 2 · Thi thử Tổng hợp (20 Câu)</h3>' +
+                  '<p>Rút ngẫu nhiên 20 câu từ toàn bộ <strong>352 câu</strong> (pha trộn Gốc + Mới).</p>' +
+                  '<div class="pool-meta"><span class="pool-pill">Kho 352 câu</span><span class="pool-pill">12 LT + 8 TT</span><span class="pool-pill">45 phút</span></div>' +
                 '</div>' +
-                '<button type="button" class="gold-btn" id="btn-start-all">' + (activePool === "all" ? "🔄 Tạo đề Tổng hợp khác" : "▶ Bắt đầu Đề Tổng hợp (20 câu)") + '</button>' +
+                '<button type="button" class="gold-btn" id="btn-start-all">' + (activePool === "all" ? "🔄 Tạo đề Tổng hợp khác" : "▶ Đề 20 câu Tổng hợp") + '</button>' +
+              '</div>' +
+              '<div class="pool-card ' + (activePool === "orig_full" ? "active" : "") + '">' +
+                '<div>' +
+                  '<h3>Chế độ 3 · Làm FULL Bản gốc (176 Câu)</h3>' +
+                  '<p>Thi &amp; tự chấm toàn bộ <strong>176 câu đề gốc</strong> không pha đề mới (không hiện số câu mới, nộp bài chấm tổng điểm từng chương).</p>' +
+                  '<div class="pool-meta"><span class="pool-pill">Trọn 176 câu gốc</span><span class="pool-pill">124 LT + 52 TT</span><span class="pool-pill">180 phút</span></div>' +
+                '</div>' +
+                '<div class="full-btn-row">' +
+                  '<button type="button" class="blue-btn" id="btn-start-orig-full">▶ Full 176 (Theo chương)</button>' +
+                  '<button type="button" class="primary-btn" id="btn-start-orig-full-shuf">🔀 Full 176 (Trộn đều)</button>' +
+                '</div>' +
               '</div>' +
             '</div>' +
           '</section>';
@@ -1334,12 +1420,15 @@
 
         const qs = ex.questionIds.map((id) => Q_BY_ID[id]).filter(Boolean);
         let doneCnt = 0, correctCnt = 0, ltOk = 0, ltTot = 0, ttOk = 0, ttTot = 0;
-        const chScore = Object.fromEntries(CHAPTERS.map((c) => [c.code, { ok: 0, tot: 0 }]));
+        const chScore = Object.fromEntries(CHAPTERS.map((c) => [c.code, { ok: 0, tot: 0, done: 0 }]));
 
         const evals = qs.map((q) => {
           const ev = evaluateQuestion(q, ex.answers[q.id]);
-          if (ev.answered) doneCnt++;
           chScore[q.chapter].tot++;
+          if (ev.answered) {
+            doneCnt++;
+            chScore[q.chapter].done++;
+          }
           if (q.category === "theory") ltTot++; else ttTot++;
           if (ex.submitted && ev.correct) {
             correctCnt++;
@@ -1349,15 +1438,35 @@
           return ev;
         });
 
-        const navBtnsHtml = qs.map((q, idx) => {
-          const ev = evals[idx];
-          let cls = "qnav-btn";
-          if (ex.submitted) cls += ev.correct ? " ok" : " bad";
-          else if (ev.answered) cls += " done";
-          return '<button type="button" class="' + cls + '" data-jump="card-' + q.id + '">' + (idx + 1) + '</button>';
-        }).join("");
+        const isFullMode = qs.length > 30;
+        const hudCh = isFullMode ? (ex.hudChapter || "ALL") : "ALL";
 
-        const poolLabel = ex.pool === "orig" ? "Đề Bản gốc (176 câu)" : "Đề Tổng hợp Gốc + Mới (352 câu)";
+        const navBtnsHtml = qs.map((q, idx) => ({ q, idx, ev: evals[idx] }))
+          .filter((it) => hudCh === "ALL" || it.q.chapter === hudCh)
+          .map((it) => {
+            let cls = "qnav-btn";
+            if (ex.submitted) cls += it.ev.correct ? " ok" : " bad";
+            else if (it.ev.answered) cls += " done";
+            return '<button type="button" class="' + cls + '" data-jump="card-' + it.q.id + '">' + (it.idx + 1) + '</button>';
+          }).join("");
+
+        let hudChHtml = "";
+        if (isFullMode) {
+          let chTabs = '<button type="button" class="hud-ch-btn ' + (hudCh === "ALL" ? "on" : "") + '" data-exch="ALL">Tất cả (' + qs.length + ')</button>';
+          CHAPTERS.forEach((c) => {
+            const s = chScore[c.code];
+            const statLbl = ex.submitted ? (s.ok + '/' + s.tot) : (s.done + '/' + s.tot);
+            chTabs += '<button type="button" class="hud-ch-btn ' + (hudCh === c.code ? "on" : "") + '" data-exch="' + c.code + '">' + esc(c.short) + ' (' + statLbl + ')</button>';
+          });
+          hudChHtml = '<div class="hud-ch-tabs">' + chTabs + '</div>';
+        }
+
+        let poolLabel = "Đề 20 Câu Tổng hợp (Gốc + Mới)";
+        if (ex.pool === "orig") poolLabel = "Đề 20 Câu Bản gốc (176 câu gốc)";
+        else if (ex.pool === "orig_full") {
+          poolLabel = ex.shuffled ? "FULL Bản gốc · 176 câu (Trộn ngẫu nhiên)" : "FULL Bản gốc · 176 câu (Theo chương)";
+        }
+
         const hudHtml =
           '<section class="exam-hud">' +
             '<div class="hud-top">' +
@@ -1369,10 +1478,11 @@
                 '<div id="exam-timer-box" class="timer-badge' + (ex.remainingSec <= 300 && !ex.submitted ? " urgent" : "") + '">⏱ <span id="exam-timer-val">' + fmtClock(ex.remainingSec) + '</span></div>' +
                 (!ex.submitted
                   ? '<button type="button" class="primary-btn" id="btn-submit-mock">✓ Nộp bài &amp; Chấm điểm</button>'
-                  : '<button type="button" class="cbtn" id="btn-toggle-wrong">' + (ex.filterWrong ? "Hiện tất cả 20 câu" : "Chỉ xem câu sai (" + (qs.length - correctCnt) + ")") + '</button>') +
+                  : '<button type="button" class="cbtn" id="btn-toggle-wrong">' + (ex.filterWrong ? "Hiện tất cả " + qs.length + " câu" : "Chỉ xem câu sai (" + (qs.length - correctCnt) + ")") + '</button>') +
               '</div>' +
             '</div>' +
-            '<div class="nav-grid">' + navBtnsHtml + '</div>' +
+            hudChHtml +
+            '<div class="nav-grid' + (isFullMode && hudCh === "ALL" ? " scrollable" : "") + '">' + navBtnsHtml + '</div>' +
           '</section>';
 
         let resultBannerHtml = "";
@@ -1401,6 +1511,7 @@
         }
 
         const visibleItems = qs.map((q, idx) => ({ q, idx, ev: evals[idx] }))
+          .filter((item) => (hudCh === "ALL" || item.q.chapter === hudCh))
           .filter((item) => !(ex.submitted && ex.filterWrong && item.ev.correct));
 
         const cardsHtml = visibleItems.length
@@ -1411,7 +1522,7 @@
               checkedMap: {},
               showSolMap: {},
             })).join("")
-          : '<div class="empty-state"><h3>Tuyệt đối 20/20! Không có câu sai nào.</h3><p>Bấm "Hiện tất cả 20 câu" hoặc tạo đề mới để luyện tiếp.</p></div>';
+          : '<div class="empty-state"><h3>Tuyệt đối ' + qs.length + '/' + qs.length + '! Không có câu sai nào.</h3><p>Bấm "Hiện tất cả ' + qs.length + ' câu" hoặc tạo đề mới để luyện tiếp.</p></div>';
 
         root.innerHTML = lobbyHtml + hudHtml + resultBannerHtml + '<section id="quiz-list">' + cardsHtml + '</section>';
         bindExamLobbyButtons();
@@ -1462,8 +1573,9 @@
         if (rsBtn) {
           rsBtn.addEventListener("click", () => {
             const ch = state.practice.chapter;
+            const src = state.practice.source;
             ALL_QUESTIONS.forEach((q) => {
-              if (ch === "ALL" || q.chapter === ch) {
+              if ((ch === "ALL" || q.chapter === ch) && (src === "all" || q.source === src)) {
                 delete state.practice.answers[q.id];
                 delete state.practice.checked[q.id];
                 delete state.practice.showSol[q.id];
@@ -1478,12 +1590,22 @@
       function bindExamLobbyButtons() {
         const sOrig = document.getElementById("btn-start-orig");
         const sAll = document.getElementById("btn-start-all");
+        const sFull = document.getElementById("btn-start-orig-full");
+        const sFullShuf = document.getElementById("btn-start-orig-full-shuf");
         if (sOrig) sOrig.addEventListener("click", () => {
-          state.exam = createExamSession("orig");
+          state.exam = createExamSession("orig", false);
           save(); syncTimer(); renderAll();
         });
         if (sAll) sAll.addEventListener("click", () => {
-          state.exam = createExamSession("all");
+          state.exam = createExamSession("all", false);
+          save(); syncTimer(); renderAll();
+        });
+        if (sFull) sFull.addEventListener("click", () => {
+          state.exam = createExamSession("orig_full", false);
+          save(); syncTimer(); renderAll();
+        });
+        if (sFullShuf) sFullShuf.addEventListener("click", () => {
+          state.exam = createExamSession("orig_full", true);
           save(); syncTimer(); renderAll();
         });
       }
@@ -1501,8 +1623,17 @@
         const retryBtn = document.getElementById("btn-retry-same");
         if (retryBtn) retryBtn.addEventListener("click", () => {
           const pool = state.exam ? state.exam.pool : "all";
-          state.exam = createExamSession(pool);
+          const shuf = state.exam ? state.exam.shuffled : false;
+          state.exam = createExamSession(pool, shuf);
           save(); syncTimer(); renderAll();
+        });
+
+        document.querySelectorAll("[data-exch]").forEach((b) => {
+          b.addEventListener("click", () => {
+            if (!state.exam) return;
+            state.exam.hudChapter = b.dataset.exch;
+            save(); renderAll();
+          });
         });
 
         document.querySelectorAll("[data-jump]").forEach((b) => {
@@ -1636,8 +1767,24 @@
         document.querySelectorAll("[data-lang]").forEach((b) => {
           b.classList.toggle("on", b.dataset.lang === state.lang);
         });
-        const allStat = computePracticeStats("ALL");
-        document.getElementById("global-score").innerHTML = "Đúng <b>" + allStat.correct + "</b> / " + ALL_QUESTIONS.length;
+        const pill = document.getElementById("global-score");
+        if (state.tab === "exam" && state.exam) {
+          const ex = state.exam;
+          const qs = ex.questionIds.map((id) => Q_BY_ID[id]).filter(Boolean);
+          let done = 0, cor = 0;
+          qs.forEach((q) => {
+            const ev = evaluateQuestion(q, ex.answers[q.id]);
+            if (ev.answered) done++;
+            if (ex.submitted && ev.correct) cor++;
+          });
+          pill.innerHTML = ex.submitted
+            ? "Thi: Đúng <b>" + cor + "</b> / " + qs.length
+            : "Đang thi: <b>" + done + "</b> / " + qs.length;
+        } else {
+          const allStat = computePracticeStats("ALL");
+          const pref = state.practice.source === "orig" ? "Bản gốc: " : (state.practice.source === "new" ? "Bản mới: " : "");
+          pill.innerHTML = pref + "Đúng <b>" + allStat.correct + "</b> / " + allStat.total;
+        }
       }
 
       function renderAll() {
